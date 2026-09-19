@@ -5,6 +5,7 @@ injected ``aiohttp.ClientSession`` (Home Assistant's shared session):
 
 - ``TigoV3Client``  -> legacy api2.tigoenergy.com (fallback)
 - ``TigoV4Client``  -> current mapi.tigoenergy.com (the app's API; default)
+- ``TigoPublicClient`` -> read-only public-share chart API
 
 ``async_create_client`` selects/authenticates the right one with auto-fallback
 and token lifecycle handling.
@@ -13,6 +14,7 @@ and token lifecycle handling.
 from .base import BaseTigoClient
 from .client import API_AUTO, API_V3, API_V4, VALID_API_PREFS, async_create_client
 from .errors import TigoApiError, TigoAuthError
+from .public import TigoPublicClient, normalize_share_url, public_topology
 from .v3 import TigoV3Client
 from .v4 import TigoV4Client
 
@@ -24,7 +26,10 @@ __all__ = [
     "BaseTigoClient",
     "TigoApiError",
     "TigoAuthError",
+    "TigoPublicClient",
     "TigoV3Client",
     "TigoV4Client",
     "async_create_client",
+    "normalize_share_url",
+    "public_topology",
 ]

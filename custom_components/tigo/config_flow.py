@@ -12,15 +12,26 @@ import logging
 from typing import Any
 
 import voluptuous as vol
+
 from homeassistant import config_entries
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import API_AUTO, API_V3, API_V4, TigoApiError, TigoAuthError, async_create_client
+from .api import (
+    API_AUTO,
+    API_V3,
+    API_V4,
+    TigoApiError,
+    TigoAuthError,
+    TigoPublicClient,
+    async_create_client,
+    normalize_share_url,
+)
 from .const import (
     CONF_API_VERSION,
+    CONF_CONNECTION_TYPE,
     CONF_ENABLE_CURRENT,
     CONF_ENABLE_RSSI,
     CONF_ENABLE_VOLTAGE,
@@ -29,7 +40,10 @@ from .const import (
     CONF_PANEL_SCAN_INTERVAL,
     CONF_PREMIUM,
     CONF_PROBE_EXTRA_HARDWARE,
+    CONF_SHARE_URL,
     CONF_VERBOSE_LOGGING,
+    CONNECTION_ACCOUNT,
+    CONNECTION_PUBLIC,
     DEFAULT_ENERGY_POLL_INTERVAL,
     DEFAULT_NIGHT_SKIP,
     DEFAULT_PANEL_SCAN_INTERVAL,
@@ -52,52 +66,125 @@ async def _validate(hass, email: str, password: str, api_pref: str) -> list[dict
     return [{"system_id": await client.get_system_id()}]
 
 
+async def _validate_public(hass, share_url: str) -> int:
+    """Validate a share by loading its page and extracting its system ID."""
+    session = async_get_clientsession(hass)
+    client = TigoPublicClient(session, share_url)
+    return await client.async_connect()
+
+
 class TigoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 2
 
     def __init__(self) -> None:
         self._creds: dict[str, Any] = {}
         self._systems: list[dict] = []
+        self._connection_type = CONNECTION_ACCOUNT
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
+        if user_input is not None:
+            connection_type = user_input.get(CONF_CONNECTION_TYPE, CONNECTION_ACCOUNT)
+            if connection_type == CONNECTION_PUBLIC:
+                self._connection_type = CONNECTION_PUBLIC
+                return await self.async_step_public()
+            # Keep accepting the v1/v2 shape for callers that submit the
+            # account fields directly to the original user step.
+            if CONF_EMAIL in user_input and CONF_PASSWORD in user_input:
+                return await self._handle_account(user_input)
+            self._connection_type = CONNECTION_ACCOUNT
+            return await self.async_step_account()
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_CONNECTION_TYPE, default=CONNECTION_ACCOUNT): vol.In(
+                    (CONNECTION_ACCOUNT, CONNECTION_PUBLIC)
+                ),
+            }
+        )
+        return self.async_show_form(step_id="user", data_schema=schema, errors={})
+
+    async def async_step_account(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            try:
-                self._systems = await _validate(
-                    self.hass,
-                    user_input[CONF_EMAIL],
-                    user_input[CONF_PASSWORD],
-                    user_input.get(CONF_API_VERSION, API_AUTO),
-                )
-            except TigoAuthError:
-                errors["base"] = "invalid_auth"
-            except (TigoApiError, Exception):  # noqa: BLE001
-                errors["base"] = "cannot_connect"
-            else:
-                self._creds = {
-                    CONF_EMAIL: user_input[CONF_EMAIL],
-                    CONF_PASSWORD: user_input[CONF_PASSWORD],
-                    CONF_API_VERSION: user_input.get(CONF_API_VERSION, API_AUTO),
-                    CONF_PREMIUM: user_input.get(CONF_PREMIUM, False),
-                }
-                if len(self._systems) > 1:
-                    return await self.async_step_system()
-                return await self._create(self._first_system_id())
+            return await self._handle_account(user_input)
 
         schema = vol.Schema(
             {
                 vol.Required(CONF_EMAIL): str,
                 vol.Required(CONF_PASSWORD): str,
                 vol.Optional(CONF_PREMIUM, default=False): bool,
-                vol.Optional(CONF_API_VERSION, default=API_AUTO): vol.In(
-                    _API_CHOICES
-                ),
+                vol.Optional(CONF_API_VERSION, default=API_AUTO): vol.In(_API_CHOICES),
             }
         )
         return self.async_show_form(
-            step_id="user", data_schema=schema, errors=errors
+            step_id="account", data_schema=schema, errors=errors
+        )
+
+    async def _handle_account(self, user_input: dict[str, Any]) -> FlowResult:
+        try:
+            self._systems = await _validate(
+                self.hass,
+                user_input[CONF_EMAIL],
+                user_input[CONF_PASSWORD],
+                user_input.get(CONF_API_VERSION, API_AUTO),
+            )
+        except TigoAuthError:
+            return self.async_show_form(
+                step_id="account",
+                data_schema=self._account_schema(),
+                errors={"base": "invalid_auth"},
+            )
+        except TigoApiError, Exception:  # noqa: BLE001
+            return self.async_show_form(
+                step_id="account",
+                data_schema=self._account_schema(),
+                errors={"base": "cannot_connect"},
+            )
+
+        self._creds = {
+            CONF_EMAIL: user_input[CONF_EMAIL],
+            CONF_PASSWORD: user_input[CONF_PASSWORD],
+            CONF_API_VERSION: user_input.get(CONF_API_VERSION, API_AUTO),
+            CONF_PREMIUM: user_input.get(CONF_PREMIUM, False),
+        }
+        if len(self._systems) > 1:
+            return await self.async_step_system()
+        return await self._create(self._first_system_id())
+
+    @staticmethod
+    def _account_schema() -> vol.Schema:
+        return vol.Schema(
+            {
+                vol.Required(CONF_EMAIL): str,
+                vol.Required(CONF_PASSWORD): str,
+                vol.Optional(CONF_PREMIUM, default=False): bool,
+                vol.Optional(CONF_API_VERSION, default=API_AUTO): vol.In(_API_CHOICES),
+            }
+        )
+
+    async def async_step_public(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                share_url = normalize_share_url(user_input[CONF_SHARE_URL])
+                system_id = await _validate_public(self.hass, share_url)
+            except ValueError:
+                errors[CONF_SHARE_URL] = "invalid_share_url"
+            except TigoApiError, Exception:  # noqa: BLE001
+                errors["base"] = "cannot_connect"
+            else:
+                return await self._create_public(system_id, share_url)
+
+        return self.async_show_form(
+            step_id="public",
+            data_schema=vol.Schema({vol.Required(CONF_SHARE_URL): str}),
+            errors=errors,
         )
 
     async def async_step_system(
@@ -126,6 +213,7 @@ class TigoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=f"Tigo System {system_id}",
             data={
+                CONF_CONNECTION_TYPE: CONNECTION_ACCOUNT,
                 CONF_EMAIL: self._creds[CONF_EMAIL],
                 CONF_PASSWORD: self._creds[CONF_PASSWORD],
                 "system_id": system_id,
@@ -136,6 +224,19 @@ class TigoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             },
         )
 
+    async def _create_public(self, system_id: int, share_url: str) -> FlowResult:
+        await self.async_set_unique_id(f"tigo-{system_id}")
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(
+            title=f"Tigo Public {system_id}",
+            data={
+                CONF_CONNECTION_TYPE: CONNECTION_PUBLIC,
+                CONF_SHARE_URL: share_url,
+                "system_id": system_id,
+            },
+            options={},
+        )
+
     # ---- reauth ----
     async def async_step_reauth(self, _entry_data: dict) -> FlowResult:
         return await self.async_step_reauth_confirm()
@@ -144,9 +245,7 @@ class TigoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         errors: dict[str, str] = {}
-        entry = self.hass.config_entries.async_get_entry(
-            self.context["entry_id"]
-        )
+        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
         if user_input is not None:
             try:
                 await _validate(
@@ -157,7 +256,7 @@ class TigoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
             except TigoAuthError:
                 errors["base"] = "invalid_auth"
-            except (TigoApiError, Exception):  # noqa: BLE001
+            except TigoApiError, Exception:  # noqa: BLE001
                 errors["base"] = "cannot_connect"
             else:
                 self.hass.config_entries.async_update_entry(
@@ -182,7 +281,7 @@ class TigoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @callback
     def async_get_options_flow(
         config_entry: config_entries.ConfigEntry,
-    ) -> "TigoOptionsFlow":
+    ) -> TigoOptionsFlow:
         return TigoOptionsFlow(config_entry)
 
 
@@ -197,50 +296,53 @@ class TigoOptionsFlow(config_entries.OptionsFlow):
             return self.async_create_entry(title="", data=user_input)
 
         o = self.entry.options
-        schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_API_VERSION,
-                    default=o.get(CONF_API_VERSION, API_AUTO),
-                ): vol.In(_API_CHOICES),
-                vol.Optional(
-                    CONF_PREMIUM, default=o.get(CONF_PREMIUM, False)
-                ): bool,
-                vol.Optional(
-                    CONF_PANEL_SCAN_INTERVAL,
-                    default=o.get(
-                        CONF_PANEL_SCAN_INTERVAL, DEFAULT_PANEL_SCAN_INTERVAL
-                    ),
-                ): vol.All(int, vol.Range(min=15, max=3600)),
-                vol.Optional(
-                    CONF_ENERGY_POLL_INTERVAL,
-                    default=o.get(
-                        CONF_ENERGY_POLL_INTERVAL, DEFAULT_ENERGY_POLL_INTERVAL
-                    ),
-                ): vol.All(int, vol.Range(min=60, max=7200)),
-                vol.Optional(
-                    CONF_NIGHT_SKIP,
-                    default=o.get(CONF_NIGHT_SKIP, DEFAULT_NIGHT_SKIP),
-                ): bool,
-                vol.Optional(
-                    CONF_ENABLE_VOLTAGE,
-                    default=o.get(CONF_ENABLE_VOLTAGE, False),
-                ): bool,
-                vol.Optional(
-                    CONF_ENABLE_CURRENT,
-                    default=o.get(CONF_ENABLE_CURRENT, False),
-                ): bool,
-                vol.Optional(
-                    CONF_ENABLE_RSSI, default=o.get(CONF_ENABLE_RSSI, False)
-                ): bool,
-                vol.Optional(
-                    CONF_VERBOSE_LOGGING,
-                    default=o.get(CONF_VERBOSE_LOGGING, False),
-                ): bool,
-                vol.Optional(
-                    CONF_PROBE_EXTRA_HARDWARE,
-                    default=o.get(CONF_PROBE_EXTRA_HARDWARE, False),
-                ): bool,
-            }
-        )
+        fields: dict[Any, Any] = {
+            vol.Optional(
+                CONF_PANEL_SCAN_INTERVAL,
+                default=o.get(CONF_PANEL_SCAN_INTERVAL, DEFAULT_PANEL_SCAN_INTERVAL),
+            ): vol.All(int, vol.Range(min=15, max=3600)),
+            vol.Optional(
+                CONF_ENERGY_POLL_INTERVAL,
+                default=o.get(CONF_ENERGY_POLL_INTERVAL, DEFAULT_ENERGY_POLL_INTERVAL),
+            ): vol.All(int, vol.Range(min=60, max=7200)),
+            vol.Optional(
+                CONF_NIGHT_SKIP,
+                default=o.get(CONF_NIGHT_SKIP, DEFAULT_NIGHT_SKIP),
+            ): bool,
+            vol.Optional(
+                CONF_VERBOSE_LOGGING,
+                default=o.get(CONF_VERBOSE_LOGGING, False),
+            ): bool,
+            vol.Optional(
+                CONF_PROBE_EXTRA_HARDWARE,
+                default=o.get(CONF_PROBE_EXTRA_HARDWARE, False),
+            ): bool,
+        }
+        if (
+            self.entry.data.get(CONF_CONNECTION_TYPE, CONNECTION_ACCOUNT)
+            == CONNECTION_ACCOUNT
+        ):
+            fields.update(
+                {
+                    vol.Optional(
+                        CONF_ENABLE_VOLTAGE,
+                        default=o.get(CONF_ENABLE_VOLTAGE, False),
+                    ): bool,
+                    vol.Optional(
+                        CONF_ENABLE_CURRENT,
+                        default=o.get(CONF_ENABLE_CURRENT, False),
+                    ): bool,
+                    vol.Optional(
+                        CONF_ENABLE_RSSI, default=o.get(CONF_ENABLE_RSSI, False)
+                    ): bool,
+                    vol.Optional(
+                        CONF_API_VERSION,
+                        default=o.get(CONF_API_VERSION, API_AUTO),
+                    ): vol.In(_API_CHOICES),
+                    vol.Optional(
+                        CONF_PREMIUM, default=o.get(CONF_PREMIUM, False)
+                    ): bool,
+                }
+            )
+        schema = vol.Schema(fields)
         return self.async_show_form(step_id="init", data_schema=schema)

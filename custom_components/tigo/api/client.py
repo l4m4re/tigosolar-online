@@ -15,14 +15,15 @@ instead of re-authenticating.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
+import logging
 from typing import Any
 
 import aiohttp
 
 from .base import BaseTigoClient
 from .errors import TigoApiError, TigoAuthError
+from .public import TigoPublicClient
 from .v3 import TigoV3Client
 from .v4 import TigoV4Client
 
@@ -36,13 +37,20 @@ VALID_API_PREFS = (API_AUTO, API_V4, API_V3)
 
 async def async_create_client(
     session: aiohttp.ClientSession,
-    email: str,
-    password: str,
+    email: str | None = None,
+    password: str | None = None,
     api_pref: str = API_AUTO,
     *,
     token_store: Callable[[dict[str, Any]], None] | None = None,
+    public_share_url: str | None = None,
 ) -> BaseTigoClient:
     """Build, authenticate and return the appropriate Tigo client."""
+    if public_share_url is not None:
+        client = TigoPublicClient(session, public_share_url)
+        await client.async_connect()
+        return client
+    if email is None or password is None:
+        raise TigoApiError("Tigo account credentials are required")
     if api_pref not in VALID_API_PREFS:
         api_pref = API_AUTO
 
@@ -63,9 +71,7 @@ async def async_create_client(
         except TigoApiError as err:
             if api_pref == API_V4:
                 raise
-            _LOGGER.warning(
-                "Tigo v4 API unavailable (%s); falling back to v3", err
-            )
+            _LOGGER.warning("Tigo v4 API unavailable (%s); falling back to v3", err)
 
     v3 = TigoV3Client(session)
     await v3.login(email, password)

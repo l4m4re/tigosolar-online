@@ -19,6 +19,7 @@ from .const import DOMAIN
 TO_REDACT = {
     "email",
     "password",
+    "share_url",
     "token",
     "refresh_token",
     "auth",
@@ -53,9 +54,7 @@ async def async_get_config_entry_diagnostics(
         out["topology"] = (
             {
                 "panel_count": len(topo.panels),
-                "panels_with_object_id": sum(
-                    1 for p in topo.panels if p.object_id
-                ),
+                "panels_with_object_id": sum(1 for p in topo.panels if p.object_id),
                 "inverters": [
                     {"label": i.label, "is_monitored": i.is_monitored}
                     for i in topo.inverters

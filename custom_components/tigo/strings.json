@@ -3,6 +3,11 @@
     "step": {
       "user": {
         "title": "Tigo Energy",
+        "description": "Choose an authenticated Tigo account or a read-only public share URL.",
+        "data": {"connection_type": "Connection type"}
+      },
+      "account": {
+        "title": "Tigo account",
         "description": "Sign in with your Tigo account (the same credentials as the Tigo mobile app).",
         "data": {
           "email": "Email",
@@ -10,6 +15,11 @@
           "premium": "I have a Tigo EI Premium subscription",
           "api_version": "API version"
         }
+      },
+      "public": {
+        "title": "Tigo public share",
+        "description": "Enter a public share URL. No Tigo account or Premium subscription is required.",
+        "data": {"share_url": "Public share URL"}
       },
       "system": {
         "title": "Select system",
@@ -23,7 +33,8 @@
     },
     "error": {
       "invalid_auth": "Invalid email or password.",
-      "cannot_connect": "Could not reach the Tigo cloud. Try again later."
+      "cannot_connect": "Could not reach the Tigo cloud. Try again later.",
+      "invalid_share_url": "Enter a working https://ei.tigoenergy.com/p/... public share URL."
     },
     "abort": {
       "already_configured": "This Tigo system is already configured.",

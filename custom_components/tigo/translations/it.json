@@ -3,6 +3,11 @@
     "step": {
       "user": {
         "title": "Tigo Energy",
+        "description": "Scegli un account Tigo autenticato o un URL pubblico di condivisione.",
+        "data": {"connection_type": "Tipo di connessione"}
+      },
+      "account": {
+        "title": "Account Tigo",
         "description": "Accedi con il tuo account Tigo (le stesse credenziali dell'app Tigo).",
         "data": {
           "email": "Email",
@@ -10,6 +15,11 @@
           "premium": "Ho un abbonamento Tigo EI Premium",
           "api_version": "Versione API"
         }
+      },
+      "public": {
+        "title": "Condivisione pubblica Tigo",
+        "description": "Inserisci un URL pubblico. Non servono account Tigo o abbonamento Premium.",
+        "data": {"share_url": "URL pubblico"}
       },
       "system": {
         "title": "Seleziona impianto",
@@ -23,7 +33,8 @@
     },
     "error": {
       "invalid_auth": "Email o password non validi.",
-      "cannot_connect": "Impossibile contattare il cloud Tigo. Riprova più tardi."
+      "cannot_connect": "Impossibile contattare il cloud Tigo. Riprova più tardi.",
+      "invalid_share_url": "Inserisci un URL pubblico funzionante https://ei.tigoenergy.com/p/...."
     },
     "abort": {
       "already_configured": "Questo impianto Tigo è già configurato.",

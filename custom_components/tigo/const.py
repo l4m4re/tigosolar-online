@@ -1,6 +1,8 @@
 DOMAIN = "tigo"
 
 # --- config entry / options keys ---
+CONF_CONNECTION_TYPE = "connection_type"
+CONF_SHARE_URL = "share_url"
 CONF_PREMIUM = "premium"
 CONF_API_VERSION = "api_version"
 CONF_PANEL_SCAN_INTERVAL = "panel_scan_interval"
@@ -16,6 +18,9 @@ CONF_PROBE_EXTRA_HARDWARE = "probe_extra_hardware"
 DEFAULT_PANEL_SCAN_INTERVAL = 60      # seconds
 DEFAULT_ENERGY_POLL_INTERVAL = 300    # seconds
 DEFAULT_NIGHT_SKIP = True
+
+CONNECTION_ACCOUNT = "account"
+CONNECTION_PUBLIC = "public_share"
 
 # --- resilience tuning (Tigo cloud has poor uptime) ---
 BACKOFF_BASE = 60          # seconds; first backoff step

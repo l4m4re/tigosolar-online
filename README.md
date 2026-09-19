@@ -19,7 +19,7 @@ Don't forget to follow me on social media:
 
 # Tigo Energy Integration for Home Assistant
 
-This is a custom integration for [Home Assistant](https://www.home-assistant.io/) that allows you to monitor your **Tigo Energy solar system**, including each individual panel, in real-time using Tigo’s public API.
+This is a custom integration for [Home Assistant](https://www.home-assistant.io/) that allows you to monitor your **Tigo Energy solar system**, including each individual panel, through Tigo's cloud APIs.
 
 ---
 
@@ -34,9 +34,12 @@ fallback. Highlights:
   setup and changeable in **Options**.
 - **Token lifecycle**: long-lived token persisted across restarts; transparent
   re-login on expiry/401, with a proper **re-authentication** flow.
-- **Premium toggle**: tell the integration whether the account has a Tigo EI
-  Premium subscription; non-premium degrades gracefully to system-level data
-  instead of erroring.
+- **Two connection modes**: use an authenticated Tigo account, or connect
+  read-only with a Tigo public-share URL. Public-share mode does not need a
+  Tigo account or Premium subscription.
+- **Premium toggle**: authenticated accounts can declare whether they have a
+  Tigo EI Premium subscription; non-premium accounts degrade gracefully to
+  system-level data instead of erroring.
 - **Resilience for Tigo's flaky cloud**: exponential backoff with jitter,
   **strict respect of throttling** (`429` / `503` + `Retry-After`), a
   `binary_sensor` showing Tigo API connectivity, and a Repair issue raised
@@ -72,12 +75,6 @@ logging*), reproduce the data in the Tigo app, then download
 **Settings → Devices & Services → Tigo → ⋯ → Download diagnostics**
 (secrets are redacted) and open an issue with it attached. That payload is
 what we need to add v4 support for that hardware.
-
-> ✅ **Important**: This integration requires an active **Tigo EI Premium subscription**.
-
-> More info: Italian [Tigo EI Premium Plan](https://it.tigoenergy.com/ei-solution/premium)
-
-> More info: English [Tigo EI Premium Plan](https://www.tigoenergy.com/ei-solution/premium)
 
 ⚠️ Data is Not Real-Time
 
@@ -116,7 +113,8 @@ As you can see, each node (panel) sends data independently, and delays between u
   - Lifetime Energy (kWh)
   - Current DC Power (W)
 - Fully compatible with **Home Assistant Energy Dashboard**
-- Uses **Tigo API v3** (`api2.tigoenergy.com`)
+- Uses Tigo API v4 (`mapi.tigoenergy.com`) with v3 fallback for account mode,
+  and the public-share chart API in public mode
 - No polling overload: optimized with a **shared data coordinator**
 
 ## 📦 Installation
@@ -138,8 +136,15 @@ To be added when available via HACS.
 1. Go to **Settings > Devices & Services**
 2. Click **Add Integration**
 3. Search for **Tigo Energy**
-4. Enter your **Tigo account email and password**
-5. Done! Entities will be created automatically
+4. Choose **Tigo account** and enter your account email/password, or choose
+   **Tigo public share** and paste the complete `https://ei.tigoenergy.com/p/...`
+   URL.
+5. Done! The integration validates the connection and discovers the system,
+   strings, and panels automatically.
+
+Public-share URLs are bearer credentials. Anyone who has the URL can read the
+same information exposed by Tigo's public page, so store it like a secret and
+do not include it in screenshots or diagnostics.
 
 ## 🧪 Entities Created
 
@@ -149,6 +154,7 @@ To be added when available via HACS.
 - `sensor.panel_<name>_voltage_in`
 - `sensor.panel_<name>_current_in`
 - `sensor.panel_<name>_rssi`
+- `sensor.panel_<name>_reclaimed_power` (available when enabled)
 
 ### System Summary Sensors
 
@@ -159,9 +165,48 @@ To be added when available via HACS.
 
 All energy sensors are classified with the appropriate `device_class` and `state_class` for dashboard compatibility.
 
+Public-share mode currently exposes per-panel minute **Power** and daily
+**Energy**, plus the system power and energy sensors. The public chart also
+contains a reclaimed-power series, exposed as the opt-in reclaimed-power
+sensor. Voltage, current, and RSSI require the authenticated API when Tigo
+publishes them for an account.
+
+### Public-share API surface
+
+The public client loads the share page to obtain the system ID and the short
+lived `wssJwt` cookie, then sends same-origin requests with that bearer token:
+
+```text
+GET https://ei.tigoenergy.com/data/systemconfig?sysid=<system_id>
+GET https://ei.tigoenergy.com/api/v4/data/aggregate
+    ?systemId=<system_id>&view=gen&output=echart&type=bar&agg=min
+    &start=YYYY-MM-DD%20HH:MM:SS&end=YYYY-MM-DD%20HH:MM:SS
+    &reclaimed=true&outOfSync=false&ids=<comma-separated-node-ids>
+GET https://ei.tigoenergy.com/api/v4/system/summary/aggenergy
+    ?system_id=<system_id>&date=YYYY-MM-DD&temp=energy
+    &resourceId=data-YYYY-MM-DD-energy
+GET https://ei.tigoenergy.com/system/summary/systeminfo
+    ?system_id=<system_id>&date=YYYY-MM-DD
+    &resourceId=dateinfo-<system_id>&v=0.1.0
+```
+
+`systemconfig` supplies the complete inverter/string/panel tree. The
+multi-panel aggregate request returns one `solar_base-<node_id>` series per
+optimizer and one `solar_reclaimed-<node_id>` series when reclaimed power is
+requested. The finest observed public resolution is one minute; the endpoint
+also accepts coarser `hour`, `day`, `month`, and `year` aggregations. The
+system-info request supplies sunrise, sunset, timezone, and public feature
+flags so the coordinator can avoid night polling. The
+public share exposes the history retained by Tigo's web chart, while this HA
+integration deliberately requests only a recent current-day window. Use the
+standalone `tools/tigo` history dumper for a complete backfill.
+
 ## 🔐 Security Notice
 
-This integration requires your **Tigo account email and password** to authenticate. Credentials are stored securely in Home Assistant's config entry system. All communication with Tigo servers is HTTPS encrypted.
+Account credentials are stored in Home Assistant's config entry system. In
+public-share mode only the share URL and discovered system ID are stored. All
+communication with Tigo servers is HTTPS encrypted; a public share URL itself
+grants read access to the shared installation.
 
 ## 🧱 Dependencies
 
@@ -171,6 +216,10 @@ This integration requires your **Tigo account email and password** to authentica
 
 - A **single shared `DataUpdateCoordinator`** drives all entities (no per-panel polling).
 - Telemetry is fetched **incrementally** (only minutes newer than the last processed one) so history is not spammed; energy is polled less often (default 5 min).
+- Public-share panel telemetry uses one aggregate request containing all panel
+  IDs. Each scan requests a recent ten-minute minute window for the current
+  day; historical bulk downloads belong in the standalone `tools/tigo`
+  downloader and are not run by Home Assistant.
 - Polling backs off on errors and **respects `Retry-After`/429/503**; it skips at night and when the CCA's `lastData` has not advanced.
 - Topology (layout + equipment order) is retrieved at setup; equipment-order drift is detected and the mapping rebuilt.
 

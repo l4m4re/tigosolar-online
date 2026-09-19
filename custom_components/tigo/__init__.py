@@ -12,11 +12,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import API_AUTO, TigoAuthError, async_create_client
+from .api import API_AUTO, TigoAuthError, TigoPublicClient, async_create_client
 from .const import (
     CONF_API_VERSION,
+    CONF_CONNECTION_TYPE,
     CONF_PREMIUM,
+    CONF_SHARE_URL,
     CONF_VERBOSE_LOGGING,
+    CONNECTION_PUBLIC,
     DOMAIN,
 )
 from .coordinator import TigoDataUpdateCoordinator
@@ -37,23 +40,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     def _store_token(state: dict[str, Any]) -> None:
         if state.get("token") and state.get("token") != entry.data.get("token"):
-            hass.config_entries.async_update_entry(
-                entry, data={**entry.data, **state}
-            )
+            hass.config_entries.async_update_entry(entry, data={**entry.data, **state})
 
     try:
-        client = await async_create_client(
-            session,
-            entry.data["email"],
-            entry.data["password"],
-            api_pref=opts.get(CONF_API_VERSION, API_AUTO),
-            token_store=_store_token,
-        )
+        if entry.data.get(CONF_CONNECTION_TYPE) == CONNECTION_PUBLIC:
+            client = TigoPublicClient(session, entry.data[CONF_SHARE_URL])
+            await client.async_connect()
+        else:
+            client = await async_create_client(
+                session,
+                entry.data["email"],
+                entry.data["password"],
+                api_pref=opts.get(CONF_API_VERSION, API_AUTO),
+                token_store=_store_token,
+            )
         systems = await _resolve_systems(client)
         system_id = _pick_system(entry, systems)
     except TigoAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise ConfigEntryNotReady(f"Tigo setup failed: {err}") from err
 
     coordinator = TigoDataUpdateCoordinator(hass, entry, client, system_id)
@@ -81,7 +86,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry.version >= 2:
         return True
 
-    _LOGGER.info("Migrating Tigo config entry %s v%s -> v2", entry.entry_id, entry.version)
+    _LOGGER.info(
+        "Migrating Tigo config entry %s v%s -> v2", entry.entry_id, entry.version
+    )
     session = async_get_clientsession(hass)
     try:
         client = await async_create_client(
