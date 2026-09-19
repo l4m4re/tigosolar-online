@@ -137,8 +137,9 @@ async def async_setup_entry(
         }
         for metric in available_metrics:
             suffix, mname, unit, dclass, optin = PANEL_METRICS[metric]
-            # Account backends register optional metrics disabled by default;
-            # public shares only register metrics advertised by the endpoint.
+            enabled_default = not optin or (
+                capabilities.get("public_share") is True and metric == METRIC_RECLAIMED
+            )
             entities.append(
                 TigoPanelSensor(
                     coordinator,
@@ -149,7 +150,7 @@ async def async_setup_entry(
                     unit,
                     dclass,
                     device,
-                    enabled_default=not optin,
+                    enabled_default=enabled_default,
                 )
             )
         if meta.object_id:

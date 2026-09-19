@@ -167,9 +167,9 @@ All energy sensors are classified with the appropriate `device_class` and `state
 
 Public-share mode currently exposes per-panel minute **Power** and daily
 **Energy**, plus the system power and energy sensors. The public chart also
-contains a reclaimed-power series, exposed as the opt-in reclaimed-power
-sensor. Voltage, current, and RSSI require the authenticated API when Tigo
-publishes them for an account.
+contains a reclaimed-power series, exposed as a reclaimed-power sensor by
+default for public shares. Voltage, current, and RSSI require the
+authenticated API when Tigo publishes them for an account.
 
 ### Public-share API surface
 
