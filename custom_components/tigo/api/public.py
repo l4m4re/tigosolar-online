@@ -35,7 +35,7 @@ PUBLIC_METRICS = frozenset((METRIC_PIN, METRIC_RECLAIMED))
 def normalize_share_url(value: str) -> str:
     """Validate and canonicalize a Tigo public-share URL."""
     if not isinstance(value, str):
-        raise ValueError("Public share URL must be a string")
+        raise TypeError("Public share URL must be a string")
     parsed = urlsplit(value.strip())
     if (
         parsed.scheme.lower() != "https"
