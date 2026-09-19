@@ -61,6 +61,14 @@ PANEL_METRICS = {
 }
 
 
+def _panel_metrics_for_capabilities(capabilities: dict) -> tuple[str, ...]:
+    """Return panel metrics that the selected backend actually provides."""
+    if not capabilities.get("public_share"):
+        return tuple(PANEL_METRICS)
+    supported = set(capabilities.get("panel_metrics", ()))
+    return tuple(metric for metric in PANEL_METRICS if metric in supported)
+
+
 def _sys_device(system_id) -> dict:
     return {
         "identifiers": {(DOMAIN, str(system_id))},
@@ -79,6 +87,8 @@ async def async_setup_entry(
     coordinator = data["coordinator"]
     system_id = data["system_id"]
     topo = coordinator.topology
+    capabilities = (coordinator.data or {}).get("meta", {}).get("capabilities", {})
+    available_metrics = _panel_metrics_for_capabilities(capabilities)
 
     entities: list[SensorEntity] = [
         TigoSystemPower(coordinator, system_id),
@@ -125,13 +135,10 @@ async def async_setup_entry(
             "via_device": next(iter(parent)),
             "suggested_area": meta.string_label,
         }
-        for metric, (suffix, mname, unit, dclass, optin) in PANEL_METRICS.items():
-            # All metrics are always registered. Power is enabled by
-            # default; Voltage/Current/RSSI are registered but
-            # disabled-by-default (optin=True) so they are discoverable
-            # and can be enabled per-entity in the UI. The coordinator
-            # starts fetching a metric as soon as one of its entities is
-            # enabled (or the matching Options toggle is set).
+        for metric in available_metrics:
+            suffix, mname, unit, dclass, optin = PANEL_METRICS[metric]
+            # Account backends register optional metrics disabled by default;
+            # public shares only register metrics advertised by the endpoint.
             entities.append(
                 TigoPanelSensor(
                     coordinator,

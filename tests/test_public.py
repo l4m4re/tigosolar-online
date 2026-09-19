@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
+from custom_components.tigo.api.errors import TigoApiError, TigoThrottleError
 from custom_components.tigo.api.public import (
     TigoPublicClient,
     _aggregate_summary,
@@ -21,6 +22,7 @@ from custom_components.tigo.const import (
     CONNECTION_PUBLIC,
 )
 from custom_components.tigo.coordinator import TigoDataUpdateCoordinator
+from custom_components.tigo.sensor import _panel_metrics_for_capabilities
 
 from homeassistant.core import HomeAssistant
 
@@ -150,6 +152,7 @@ async def test_public_config_flow_stores_only_share_url() -> None:
         )
 
     assert result == {"type": "create_entry"}
+    flow.async_set_unique_id.assert_awaited_once_with("tigo-87406")
     flow.async_create_entry.assert_called_once_with(
         title="Tigo Public 87406",
         data={
@@ -158,6 +161,39 @@ async def test_public_config_flow_stores_only_share_url() -> None:
             "system_id": 87406,
         },
         options={},
+    )
+
+
+@pytest.mark.asyncio
+async def test_account_config_flow_still_stores_authenticated_credentials() -> None:
+    flow = TigoConfigFlow()
+    flow.hass = Mock()
+    flow.async_set_unique_id = AsyncMock()
+    flow._abort_if_unique_id_configured = Mock()
+    flow.async_create_entry = Mock(return_value={"type": "create_entry"})
+
+    with patch(
+        "custom_components.tigo.config_flow._validate",
+        new=AsyncMock(return_value=[{"system_id": 87406}]),
+    ):
+        await flow.async_step_account(
+            {
+                "email": "user@example.com",
+                "password": "password",
+                "premium": True,
+                "api_version": "auto",
+            }
+        )
+
+    flow.async_create_entry.assert_called_once_with(
+        title="Tigo System 87406",
+        data={
+            "connection_type": "account",
+            "email": "user@example.com",
+            "password": "password",
+            "system_id": 87406,
+        },
+        options={"premium": True, "api_version": "auto"},
     )
 
 
@@ -172,6 +208,62 @@ async def test_public_config_flow_rejects_non_share_url() -> None:
 
     assert result["type"] == "form"
     assert result["errors"] == {CONF_SHARE_URL: "invalid_share_url"}
+
+
+@pytest.mark.asyncio
+async def test_public_config_flow_maps_unreachable_share_to_connection_error() -> None:
+    flow = TigoConfigFlow()
+    flow.hass = Mock()
+
+    with patch(
+        "custom_components.tigo.config_flow._validate_public",
+        new=AsyncMock(side_effect=TigoApiError("offline")),
+    ):
+        result = await flow.async_step_public(
+            {CONF_SHARE_URL: "https://ei.tigoenergy.com/p/example"}
+        )
+
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+def test_public_capabilities_only_register_supported_panel_metrics() -> None:
+    assert _panel_metrics_for_capabilities(
+        {"public_share": True, "panel_metrics": ["pin", "reclaimedPower"]}
+    ) == ("pin", "reclaimedPower")
+    assert "vin" in _panel_metrics_for_capabilities({})
+
+
+@pytest.mark.asyncio
+async def test_public_client_surfaces_retry_after_throttle() -> None:
+    class Response:
+        status = 429
+        headers = {"Retry-After": "7"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def text(self) -> str:
+            return "{}"
+
+    class Session:
+        def get(self, *_args, **_kwargs):
+            return Response()
+
+    client = TigoPublicClient(
+        Session(), "https://ei.tigoenergy.com/p/example", min_request_interval=0
+    )
+    client.system_id = 87406
+    client._wss_jwt = "public-token"
+
+    with pytest.raises(TigoThrottleError) as raised:
+        await client._request_json("/api/v4/data/aggregate")
+
+    assert raised.value.status == 429
+    assert raised.value.retry_after == 7.0
 
 
 @pytest.mark.asyncio
