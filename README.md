@@ -196,10 +196,12 @@ optimizer and one `solar_reclaimed-<node_id>` series when reclaimed power is
 requested. The finest observed public resolution is one minute; the endpoint
 also accepts coarser `hour`, `day`, `month`, and `year` aggregations. The
 system-info request supplies sunrise, sunset, timezone, and public feature
-flags so the coordinator can avoid night polling. The
-public share exposes the history retained by Tigo's web chart, while this HA
-integration deliberately requests only a recent current-day window. Use the
-standalone `tools/tigo` history dumper for a complete backfill.
+flags so the coordinator can avoid night polling. The public share exposes the
+history retained by Tigo's web chart. The coordinator requests a 30-minute
+trailing current-day window because a live refresh showed the CCA data lagging
+the clock by about 17 minutes; this keeps delayed minute values visible without
+increasing the request count. Use the standalone `tools/tigo` history dumper
+for a complete backfill.
 
 ## 🔐 Security Notice
 
@@ -217,9 +219,9 @@ grants read access to the shared installation.
 - A **single shared `DataUpdateCoordinator`** drives all entities (no per-panel polling).
 - Telemetry is fetched **incrementally** (only minutes newer than the last processed one) so history is not spammed; energy is polled less often (default 5 min).
 - Public-share panel telemetry uses one aggregate request containing all panel
-  IDs. Each scan requests a recent ten-minute minute window for the current
-  day; historical bulk downloads belong in the standalone `tools/tigo`
-  downloader and are not run by Home Assistant.
+  IDs. Each scan requests a recent 30-minute minute window for the current day;
+  historical bulk downloads belong in the standalone `tools/tigo` downloader
+  and are not run by Home Assistant.
 - Polling backs off on errors and **respects `Retry-After`/429/503**; it skips at night and when the CCA's `lastData` has not advanced.
 - Topology (layout + equipment order) is retrieved at setup; equipment-order drift is detected and the mapping rebuilt.
 

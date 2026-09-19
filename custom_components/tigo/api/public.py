@@ -24,6 +24,7 @@ PUBLIC_ORIGIN = "https://ei.tigoenergy.com"
 PUBLIC_USER_AGENT = "tigo-public-share-client/1.0"
 PUBLIC_MIN_REQUEST_INTERVAL = 2.0
 PUBLIC_DEFAULT_TIMEZONE = "Europe/Amsterdam"
+PUBLIC_RECENT_WINDOW_MINUTES = 30
 _PUBLIC_PATH = re.compile(r"^/p/[^/]+/?$")
 _GLOBAL_CONFIG = re.compile(r"GLOBALTIGONOCONFLICT\s*=\s*(\{.*?\})\s*;", re.DOTALL)
 
@@ -441,7 +442,10 @@ class TigoPublicClient(BaseTigoClient):
         now = datetime.now(self._timezone)
         if now.date().isoformat() == date:
             end = now.replace(second=0, microsecond=0)
-            start = max(end - timedelta(minutes=10), end.replace(hour=0, minute=0))
+            start = max(
+                end - timedelta(minutes=PUBLIC_RECENT_WINDOW_MINUTES),
+                end.replace(hour=0, minute=0),
+            )
         else:
             start = datetime.fromisoformat(f"{date}T00:00:00").replace(
                 tzinfo=self._timezone

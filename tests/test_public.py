@@ -76,25 +76,31 @@ def test_public_topology_maps_inventory_to_panel_equipment_order() -> None:
     )
 
 
-def test_aggregate_summary_maps_all_panel_series_to_minute_rows() -> None:
+@pytest.mark.parametrize(
+    ("metric", "series_prefix"),
+    [("pin", "solar_base-"), ("reclaimedPower", "solar_reclaimed-")],
+)
+def test_aggregate_summary_maps_all_panel_series_to_minute_rows(
+    metric: str, series_prefix: str
+) -> None:
     result = _aggregate_summary(
         {
             "series": [
                 {
-                    "id": "solar_base-101",
+                    "id": f"{series_prefix}101",
                     "data": [
                         ["2026-09-18 12:00:00", 10],
                         ["2026-09-18 12:01:00", None],
                     ],
                 },
                 {
-                    "id": "solar_base-102",
+                    "id": f"{series_prefix}102",
                     "data": [["2026-09-18 12:00:00", 20], ["2026-09-18 12:01:00", 22]],
                 },
             ]
         },
         (101, 102),
-        "pin",
+        metric,
     )
 
     assert result["lastData"] == "2026-09-18 12:01:00"
