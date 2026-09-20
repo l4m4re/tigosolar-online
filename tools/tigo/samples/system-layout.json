@@ -1,0 +1,149 @@
+{
+  "source": "GET /system/summary/config?system_id=\u2026&resourceId=config",
+  "coordinate_fields": {
+    "x": "M",
+    "y": "L"
+  },
+  "panels": [
+    {
+      "id": 85656993,
+      "label": "A1",
+      "string": "String A",
+      "x": 540,
+      "y": 470
+    },
+    {
+      "id": 85656994,
+      "label": "A2",
+      "string": "String A",
+      "x": 600,
+      "y": 470
+    },
+    {
+      "id": 85656995,
+      "label": "A3",
+      "string": "String A",
+      "x": 660,
+      "y": 470
+    },
+    {
+      "id": 85656996,
+      "label": "A4",
+      "string": "String A",
+      "x": 720,
+      "y": 470
+    },
+    {
+      "id": 85656997,
+      "label": "A5",
+      "string": "String A",
+      "x": 490,
+      "y": 570
+    },
+    {
+      "id": 85656998,
+      "label": "A6",
+      "string": "String A",
+      "x": 550,
+      "y": 570
+    },
+    {
+      "id": 85656999,
+      "label": "A7",
+      "string": "String A",
+      "x": 660,
+      "y": 570
+    },
+    {
+      "id": 85657000,
+      "label": "A8",
+      "string": "String A",
+      "x": 720,
+      "y": 570
+    },
+    {
+      "id": 85657002,
+      "label": "B1",
+      "string": "String B",
+      "x": 740,
+      "y": 270
+    },
+    {
+      "id": 85657003,
+      "label": "B2",
+      "string": "String B",
+      "x": 800,
+      "y": 270
+    },
+    {
+      "id": 85657004,
+      "label": "B3",
+      "string": "String B",
+      "x": 740,
+      "y": 170
+    },
+    {
+      "id": 85657005,
+      "label": "B4",
+      "string": "String B",
+      "x": 800,
+      "y": 170
+    },
+    {
+      "id": 85657006,
+      "label": "B5",
+      "string": "String B",
+      "x": 440,
+      "y": 170
+    },
+    {
+      "id": 85657007,
+      "label": "B6",
+      "string": "String B",
+      "x": 500,
+      "y": 170
+    },
+    {
+      "id": 85657008,
+      "label": "B7",
+      "string": "String B",
+      "x": 560,
+      "y": 170
+    },
+    {
+      "id": 85657009,
+      "label": "B8",
+      "string": "String B",
+      "x": 440,
+      "y": 270
+    },
+    {
+      "id": 85657010,
+      "label": "B9",
+      "string": "String B",
+      "x": 500,
+      "y": 270
+    },
+    {
+      "id": 85657011,
+      "label": "B10",
+      "string": "String B",
+      "x": 560,
+      "y": 270
+    },
+    {
+      "id": 85657012,
+      "label": "B11",
+      "string": "String B",
+      "x": 620,
+      "y": 270
+    },
+    {
+      "id": 85657013,
+      "label": "B12",
+      "string": "String B",
+      "x": 680,
+      "y": 270
+    }
+  ]
+}

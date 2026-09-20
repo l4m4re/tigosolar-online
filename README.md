@@ -200,8 +200,9 @@ flags so the coordinator can avoid night polling. The public share exposes the
 history retained by Tigo's web chart. The coordinator requests a 30-minute
 trailing current-day window because a live refresh showed the CCA data lagging
 the clock by about 17 minutes; this keeps delayed minute values visible without
-increasing the request count. Use the standalone `tools/tigo` history dumper
-for a complete backfill.
+increasing the request count. Use the repository's `tools/tigo` history dumper
+for a complete backfill; it runs separately from the Home Assistant polling
+loop.
 
 ## 🔐 Security Notice
 
@@ -220,7 +221,7 @@ grants read access to the shared installation.
 - Telemetry is fetched **incrementally** (only minutes newer than the last processed one) so history is not spammed; energy is polled less often (default 5 min).
 - Public-share panel telemetry uses one aggregate request containing all panel
   IDs. Each scan requests a recent 30-minute minute window for the current day;
-  historical bulk downloads belong in the standalone `tools/tigo` downloader
+  historical bulk downloads belong in the repository's `tools/tigo` downloader
   and are not run by Home Assistant.
 - Polling backs off on errors and **respects `Retry-After`/429/503**; it skips at night and when the CCA's `lastData` has not advanced.
 - Topology (layout + equipment order) is retrieved at setup; equipment-order drift is detected and the mapping rebuilt.
