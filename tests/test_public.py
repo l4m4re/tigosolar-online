@@ -1,5 +1,6 @@
 """Tests for the Tigo public-share backend."""
 
+from collections.abc import Iterable
 from pathlib import Path
 import sys
 from unittest.mock import AsyncMock, Mock, patch
@@ -20,11 +21,146 @@ from custom_components.tigo.const import (
     CONF_CONNECTION_TYPE,
     CONF_SHARE_URL,
     CONNECTION_PUBLIC,
+    DOMAIN,
 )
-from custom_components.tigo.coordinator import TigoDataUpdateCoordinator
-from custom_components.tigo.sensor import _panel_metrics_for_capabilities
+from custom_components.tigo.coordinator import TigoDataUpdateCoordinator, _EnergyState
+from custom_components.tigo.sensor import (
+    _panel_metrics_for_capabilities,
+    _TigoEnergyStoredData,
+    TigoPanelEnergy,
+    TigoSystemProduction,
+    async_setup_entry as async_setup_sensor_entry,
+)
+from custom_components.tigo.topology import InverterMeta, PanelMeta, Topology
+from pytest_homeassistant.common import MockConfigEntry, MockEntityPlatform
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.restore_state import (
+    RestoredExtraData,
+    StoredState,
+    async_get as async_get_restore_state,
+    async_load as async_load_restore_state,
+)
+from homeassistant.util import dt as dt_util
+
+
+@pytest.mark.parametrize(
+    (
+        "lifetime_kwh",
+        "previous_today_kwh",
+        "previous_day",
+        "current_today_wh",
+        "expected_kwh",
+    ),
+    [
+        pytest.param(5000, 0.2, "2026-11-30", 300, 5000.1, id="same-day-delta"),
+        pytest.param(250, 1.4, "2026-11-29", 50, 250.05, id="new-day"),
+        pytest.param(5000, None, None, 300, 5000, id="legacy-state-without-metadata"),
+    ],
+)
+def test_energy_state_restores_after_initial_refresh(
+    lifetime_kwh: float,
+    previous_today_kwh: float | None,
+    previous_day: str | None,
+    current_today_wh: float,
+    expected_kwh: float,
+) -> None:
+    """Restore lifetime energy after a daily reading was already fetched."""
+    energy = _EnergyState(cumulative_wh=current_today_wh, d_prev=current_today_wh)
+
+    energy.restore_lifetime(
+        lifetime_kwh,
+        previous_today_kwh,
+        previous_day,
+        "2026-11-30",
+    )
+
+    assert energy.lifetime_kwh == expected_kwh
+    assert energy.today_kwh == current_today_wh / 1000
+    energy.apply(current_today_wh + 50)
+    assert energy.lifetime_kwh == pytest.approx(expected_kwh + 0.05)
+
+
+def test_tigo_energy_restore_data_keeps_daily_baseline() -> None:
+    """Persist sensor state with its daily energy restoration context."""
+    stored = _TigoEnergyStoredData(5000.1, "kWh", 0.3, "2026-11-30")
+
+    assert stored.as_dict() == {
+        "native_value": 5000.1,
+        "native_unit_of_measurement": "kWh",
+        "today_kwh": 0.3,
+        "day": "2026-11-30",
+    }
+
+
+@pytest.mark.asyncio
+async def test_energy_entities_restore_after_first_coordinator_refresh(
+    hass: HomeAssistant,
+) -> None:
+    """Restore system and panel counters before their initial HA state write."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="tigo-87406")
+    entry.add_to_hass(hass)
+    coordinator = TigoDataUpdateCoordinator(hass, entry, Mock(), 87406)
+    meta = PanelMeta(
+        index=0,
+        equipment_id="A1",
+        serial="101",
+        model="TS4-A-O",
+        object_id="101",
+        label="A1",
+        inverter_label="Inverter 1",
+        mppt_label="MPPT 1",
+        string_label="String A",
+        inverter_id=1,
+        string_id=2,
+    )
+    coordinator.topology = Topology(inverters=[], panels=[meta])
+    coordinator._meta.current_date = "2026-11-30"
+    coordinator._sys_energy = _EnergyState(cumulative_wh=300, d_prev=300)
+    coordinator._panel_energy["101"] = _EnergyState(cumulative_wh=250, d_prev=250)
+    coordinator.data = coordinator._build_result()
+
+    system_sensor = TigoSystemProduction(coordinator, 87406)
+    panel_sensor = TigoPanelEnergy(
+        coordinator,
+        meta,
+        {"identifiers": {(DOMAIN, "101")}, "name": "Panel A1"},
+    )
+    registry = er.async_get(hass)
+    restore_state = async_get_restore_state(hass)
+    await async_load_restore_state(hass, load_empty=True)
+    for sensor, lifetime_kwh, today_kwh, object_id in (
+        (system_sensor, 5000.0, 0.2, "system-production"),
+        (panel_sensor, 2000.0, 0.1, "panel-energy"),
+    ):
+        registry_entry = registry.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            sensor.unique_id,
+            config_entry=entry,
+            suggested_object_id=object_id,
+        )
+        extra_data = _TigoEnergyStoredData(lifetime_kwh, "kWh", today_kwh, "2026-11-30")
+        restore_state.last_states_by_entity_registry_id[registry_entry.id] = (
+            StoredState(
+                State(registry_entry.entity_id, str(lifetime_kwh)),
+                RestoredExtraData(extra_data.as_dict()),
+                dt_util.utcnow(),
+                registry_entry.id,
+            )
+        )
+
+    platform = MockEntityPlatform(hass, domain="sensor", platform_name=DOMAIN)
+    platform.config_entry = entry
+    await platform.async_add_entities([system_sensor, panel_sensor])
+
+    assert coordinator.data["system"]["lifetime_energy_kwh"] == 5000.1
+    assert coordinator.data["panels"]["A1"]["energy_kwh_lifetime"] == 2000.15
+    assert hass.states.get(system_sensor.entity_id).state == "5000.1"
+    assert hass.states.get(panel_sensor.entity_id).state == "2000.15"
 
 
 def test_normalize_share_url_accepts_only_public_share_hosts() -> None:
@@ -241,6 +377,75 @@ def test_public_capabilities_only_register_supported_panel_metrics() -> None:
 
 
 @pytest.mark.asyncio
+async def test_sensor_devices_use_registry_ids_for_parent_links(
+    hass: HomeAssistant,
+) -> None:
+    """Panel device metadata references the registered inverter ID."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="tigo-87406")
+    entry.add_to_hass(hass)
+    topology = Topology(
+        inverters=[InverterMeta(inverter_id=1, label="Inverter 1", is_monitored=True)],
+        panels=[
+            PanelMeta(
+                index=0,
+                equipment_id="A1",
+                serial="101",
+                model="TS4-A-O",
+                object_id="101",
+                label="A1",
+                inverter_label="Inverter 1",
+                mppt_label="MPPT 1",
+                string_label="String A",
+                inverter_id=1,
+                string_id=2,
+            )
+        ],
+    )
+    hass.data[DOMAIN] = {
+        entry.entry_id: {
+            "coordinator": Mock(
+                topology=topology,
+                data={
+                    "meta": {
+                        "capabilities": {
+                            "public_share": True,
+                            "panel_metrics": ["pin"],
+                        }
+                    }
+                },
+            ),
+            "system_id": 87406,
+        }
+    }
+    entities: list[Entity] = []
+
+    def add_entities(
+        new_entities: Iterable[Entity], update_before_add: bool = False
+    ) -> None:
+        entities.extend(new_entities)
+
+    await async_setup_sensor_entry(hass, entry, add_entities)
+
+    registry = dr.async_get(hass)
+    system = registry.async_get_device_by_identifier((DOMAIN, "87406"), entry.entry_id)
+    inverter = registry.async_get_device_by_identifier(
+        (DOMAIN, "inv_1"), entry.entry_id
+    )
+    assert system is not None
+    assert inverter is not None
+    assert inverter.via_device_id == system.id
+
+    panel = next(entity for entity in entities if entity.unique_id == "tigo_101_power")
+    assert panel.device_info is not None
+    assert panel.device_info["via_device_id"] == inverter.id
+    assert "via_device" not in panel.device_info
+    panel_device = registry.async_get_or_create(
+        config_entry_id=entry.entry_id, **panel.device_info
+    )
+    assert panel_device.via_device_id == inverter.id
+
+
+@pytest.mark.asyncio
 async def test_public_client_surfaces_retry_after_throttle() -> None:
     class Response:
         status = 429
@@ -360,3 +565,8 @@ async def test_public_coordinator_updates_panel_and_system_data(
     assert data["panels"]["A2"]["pin"] == 20
     assert data["system"]["power_w"] == 30
     assert data["system"]["today_energy_kwh"] == 0.3
+
+    coordinator.data = data
+    coordinator.restore_system_energy(5000, 0.2, data["meta"]["date"])
+
+    assert coordinator.data["system"]["lifetime_energy_kwh"] == 5000.1

@@ -1,6 +1,6 @@
 """Tigo sensor entities (v4 data model).
 
-Device tree: System -> Inverter -> String -> Panel (via_device chain).
+Device tree: System -> Inverter -> String -> Panel (device parent chain).
 Unmonitored inverters get a device for organization but no sensors.
 
 Default per-panel entities: Power + Energy. Voltage/Current/RSSI are created
@@ -13,12 +13,16 @@ monotonic accumulator from their last known value so the Energy Dashboard
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
+from math import isfinite
+from typing import Any, override
 
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
+    SensorExtraStoredData,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -29,10 +33,11 @@ from homeassistant.const import (
     UnitOfEnergy,
     UnitOfPower,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
@@ -46,18 +51,82 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+
+@dataclass
+class _TigoEnergyStoredData(SensorExtraStoredData):
+    """Persist daily energy context alongside the restored lifetime counter."""
+
+    today_kwh: float | None
+    day: str | None
+
+    @override
+    def as_dict(self) -> dict[str, Any]:
+        """Serialize sensor and daily-counter restore data."""
+        return super().as_dict() | {"today_kwh": self.today_kwh, "day": self.day}
+
+
+def _restored_daily_data(
+    extra_data: ExtraStoredData | None,
+) -> tuple[float | None, str | None]:
+    """Extract a valid saved daily counter and date, if present."""
+    if extra_data is None:
+        return None, None
+    data = extra_data.as_dict()
+    today = data.get("today_kwh")
+    day = data.get("day")
+    try:
+        today_kwh = float(today) if today is not None else None
+    except TypeError, ValueError:
+        today_kwh = None
+    if today_kwh is not None and (not isfinite(today_kwh) or today_kwh < 0):
+        today_kwh = None
+    return today_kwh, day if isinstance(day, str) else None
+
+
+def _restored_lifetime(sensor_data: SensorExtraStoredData | None) -> float | None:
+    """Extract a valid saved lifetime counter, if present."""
+    if sensor_data is None or sensor_data.native_value is None:
+        return None
+    try:
+        lifetime_kwh = float(sensor_data.native_value)
+    except TypeError, ValueError:
+        return None
+    if not isfinite(lifetime_kwh) or lifetime_kwh < 0:
+        return None
+    return lifetime_kwh
+
+
 # metric -> (suffix, name, unit, device_class, opt-in)
 PANEL_METRICS = {
-    METRIC_PIN: ("power", "Power", UnitOfPower.WATT,
-                 SensorDeviceClass.POWER, False),
-    METRIC_VIN: ("voltage", "Voltage", UnitOfElectricPotential.VOLT,
-                 SensorDeviceClass.VOLTAGE, True),
-    METRIC_IIN: ("current", "Current", UnitOfElectricCurrent.AMPERE,
-                 SensorDeviceClass.CURRENT, True),
-    METRIC_RSSI: ("rssi", "Signal Strength", SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
-                  None, True),
-    METRIC_RECLAIMED: ("reclaimed", "Reclaimed Power", UnitOfPower.WATT,
-                       SensorDeviceClass.POWER, True),
+    METRIC_PIN: ("power", "Power", UnitOfPower.WATT, SensorDeviceClass.POWER, False),
+    METRIC_VIN: (
+        "voltage",
+        "Voltage",
+        UnitOfElectricPotential.VOLT,
+        SensorDeviceClass.VOLTAGE,
+        True,
+    ),
+    METRIC_IIN: (
+        "current",
+        "Current",
+        UnitOfElectricCurrent.AMPERE,
+        SensorDeviceClass.CURRENT,
+        True,
+    ),
+    METRIC_RSSI: (
+        "rssi",
+        "Signal Strength",
+        SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        None,
+        True,
+    ),
+    METRIC_RECLAIMED: (
+        "reclaimed",
+        "Reclaimed Power",
+        UnitOfPower.WATT,
+        SensorDeviceClass.POWER,
+        True,
+    ),
 }
 
 
@@ -97,42 +166,33 @@ async def async_setup_entry(
     ]
 
     # Inverter devices (incl. unmonitored: organization only, no sensors).
-    inv_device: dict[object, dict] = {}
-    for inv in (topo.inverters if topo else []):
-        ident = (DOMAIN, f"inv_{inv.inverter_id}")
-        inv_device[inv.inverter_id] = {
-            "identifiers": {ident},
-            "name": inv.label,
-            "manufacturer": "Tigo",
-            "model": "Inverter"
-            + ("" if inv.is_monitored else " (unmonitored)"),
-            "via_device": (DOMAIN, str(system_id)),
-        }
-
-    # The system and inverter devices carry no entities of their own, and Home
-    # Assistant only creates a device when an entity declares it. Without this
-    # they never exist, so every panel's via_device points at a missing device
-    # and HA logs "referencing a non existing `via_device`". Register them up
-    # front, parents first, so the System -> Inverter -> Panel chain resolves.
     device_registry = dr.async_get(hass)
-    device_registry.async_get_or_create(
+    system_device = device_registry.async_get_or_create(
         config_entry_id=entry.entry_id, **_sys_device(system_id)
     )
-    for inv_dev in inv_device.values():
-        device_registry.async_get_or_create(
-            config_entry_id=entry.entry_id, **inv_dev
-        )
 
-    for meta in (topo.panels if topo else []):
-        parent = inv_device.get(meta.inverter_id, {}).get(
-            "identifiers", {(DOMAIN, str(system_id))}
+    # Register parents first so each child can reference a resolved registry ID.
+    inverter_device_ids: dict[object, str] = {}
+    for inv in topo.inverters if topo else []:
+        inverter_device = device_registry.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, f"inv_{inv.inverter_id}")},
+            name=inv.label,
+            manufacturer="Tigo",
+            model="Inverter" + ("" if inv.is_monitored else " (unmonitored)"),
+            via_device_id=system_device.id,
         )
+        inverter_device_ids[inv.inverter_id] = inverter_device.id
+
+    for meta in topo.panels if topo else []:
         device = {
             "identifiers": {(DOMAIN, str(meta.object_id or meta.equipment_id))},
             "name": f"Panel {meta.label}",
             "manufacturer": "Tigo",
             "model": meta.model,
-            "via_device": next(iter(parent)),
+            "via_device_id": inverter_device_ids.get(
+                meta.inverter_id, system_device.id
+            ),
             "suggested_area": meta.string_label,
         }
         for metric in available_metrics:
@@ -197,9 +257,7 @@ class TigoSystemProductionToday(_Base):
 
     @property
     def native_value(self):
-        return (self.coordinator.data or {}).get("system", {}).get(
-            "today_energy_kwh"
-        )
+        return (self.coordinator.data or {}).get("system", {}).get("today_energy_kwh")
 
 
 class TigoSystemProduction(_Base, RestoreSensor):
@@ -217,17 +275,28 @@ class TigoSystemProduction(_Base, RestoreSensor):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        last = await self.async_get_last_sensor_data()
-        if last is not None and last.native_value is not None:
-            try:
-                self.coordinator.seed_system_energy(float(last.native_value))
-            except (TypeError, ValueError):
-                pass
+        lifetime_kwh = _restored_lifetime(await self.async_get_last_sensor_data())
+        if lifetime_kwh is not None:
+            today_kwh, day = _restored_daily_data(
+                await self.async_get_last_extra_data()
+            )
+            self.coordinator.restore_system_energy(lifetime_kwh, today_kwh, day)
+
+    @property
+    @override
+    def extra_restore_state_data(self) -> _TigoEnergyStoredData:
+        system = (self.coordinator.data or {}).get("system", {})
+        return _TigoEnergyStoredData(
+            self.native_value,
+            self._attr_native_unit_of_measurement,
+            system.get("today_energy_kwh"),
+            (self.coordinator.data or {}).get("meta", {}).get("date"),
+        )
 
     @property
     def native_value(self):
-        return (self.coordinator.data or {}).get("system", {}).get(
-            "lifetime_energy_kwh"
+        return (
+            (self.coordinator.data or {}).get("system", {}).get("lifetime_energy_kwh")
         )
 
 
@@ -294,18 +363,28 @@ class TigoPanelEnergy(CoordinatorEntity, RestoreSensor):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        last = await self.async_get_last_sensor_data()
-        if last is not None and last.native_value is not None:
-            try:
-                self.coordinator.seed_panel_energy(
-                    self._meta.object_id, float(last.native_value)
-                )
-            except (TypeError, ValueError):
-                pass
+        lifetime_kwh = _restored_lifetime(await self.async_get_last_sensor_data())
+        if lifetime_kwh is not None:
+            today_kwh, day = _restored_daily_data(
+                await self.async_get_last_extra_data()
+            )
+            self.coordinator.restore_panel_energy(
+                self._meta.object_id, lifetime_kwh, today_kwh, day
+            )
+
+    @property
+    @override
+    def extra_restore_state_data(self) -> _TigoEnergyStoredData:
+        panels = (self.coordinator.data or {}).get("panels", {})
+        panel = panels.get(self._meta.equipment_id, {})
+        return _TigoEnergyStoredData(
+            self.native_value,
+            self._attr_native_unit_of_measurement,
+            panel.get("energy_kwh_today"),
+            (self.coordinator.data or {}).get("meta", {}).get("date"),
+        )
 
     @property
     def native_value(self):
         panels = (self.coordinator.data or {}).get("panels", {})
-        return panels.get(self._meta.equipment_id, {}).get(
-            "energy_kwh_lifetime"
-        )
+        return panels.get(self._meta.equipment_id, {}).get("energy_kwh_lifetime")

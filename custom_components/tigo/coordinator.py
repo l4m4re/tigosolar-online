@@ -21,19 +21,18 @@ the integration from the v3 path to v4/auto.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 import logging
 import random
 import time
-from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import TigoApiError, TigoAuthError
@@ -84,6 +83,27 @@ class _EnergyState:
     def rollover(self) -> None:
         # New local day: next reading is the day's first; keep cumulative.
         self.d_prev = 0.0
+
+    def restore_lifetime(
+        self,
+        lifetime_kwh: float,
+        previous_today_kwh: float | None,
+        previous_day: str | None,
+        current_day: str,
+    ) -> None:
+        """Restore lifetime state after the first API refresh already ran."""
+        current_today_wh = self.d_prev
+        restored_lifetime_wh = lifetime_kwh * 1000.0
+        if previous_today_kwh is None or previous_day is None:
+            self.cumulative_wh = max(self.cumulative_wh, restored_lifetime_wh)
+        else:
+            current_day_delta = (
+                current_today_wh - previous_today_kwh * 1000.0
+                if previous_day == current_day
+                else current_today_wh
+            )
+            self.cumulative_wh = restored_lifetime_wh + max(0.0, current_day_delta)
+        self.d_prev = current_today_wh
 
     @property
     def lifetime_kwh(self) -> float:
@@ -189,9 +209,7 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
         return datetime.now(self._meta.tz) if self._meta.tz else datetime.now()
 
     async def _refresh_system_info(self, today: date) -> None:
-        info = await self.client.get_system_info(
-            self.system_id, today.isoformat()
-        )
+        info = await self.client.get_system_info(self.system_id, today.isoformat())
         if not isinstance(info, dict):
             return
         feats = info.get("features") or []
@@ -248,9 +266,7 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
             if err.retry_after:
                 self._backoff.hold(err.retry_after)
                 self._backoff.failures += 1
-            _LOGGER.warning(
-                "Tigo API throttled; honoring Retry-After=%ss", round(wait)
-            )
+            _LOGGER.warning("Tigo API throttled; honoring Retry-After=%ss", round(wait))
             self._maybe_raise_outage_issue()
             raise UpdateFailed(f"Tigo API throttled (retry in {round(wait)}s)") from err
         except Exception as err:  # noqa: BLE001
@@ -287,9 +303,7 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
                 )
             except TigoApiError:
                 self._meta.capabilities = {}
-            if self._probe_extra and hasattr(
-                self.client, "probe_extra_hardware"
-            ):
+            if self._probe_extra and hasattr(self.client, "probe_extra_hardware"):
                 try:
                     self.extra_probe = await self.client.probe_extra_hardware(
                         self.system_id
@@ -301,7 +315,9 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
 
         # Day rollover.
         if date_str != self._meta.current_date:
-            _LOGGER.debug("Tigo day rollover %s -> %s", self._meta.current_date, date_str)
+            _LOGGER.debug(
+                "Tigo day rollover %s -> %s", self._meta.current_date, date_str
+            )
             self._sys_energy.rollover()
             for st in self._panel_energy.values():
                 st.rollover()
@@ -345,9 +361,7 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
             reg = er.async_get(self.hass)
             enabled_suffixes = {
                 ent.unique_id.rsplit("_", 1)[-1]
-                for ent in er.async_entries_for_config_entry(
-                    reg, self.entry.entry_id
-                )
+                for ent in er.async_entries_for_config_entry(reg, self.entry.entry_id)
                 if ent.disabled_by is None and ent.unique_id
             }
             for metric, suffix in self._METRIC_SUFFIX.items():
@@ -371,9 +385,7 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
     async def _fetch_telemetry(self, date_str: str) -> None:
         # CCA-cadence skip: probe pin first; if lastData unchanged, the other
         # metrics produced no new minute either -> skip them this cycle.
-        metrics = [
-            m for m in self._active_metrics() if m not in self._disabled_metrics
-        ]
+        metrics = [m for m in self._active_metrics() if m not in self._disabled_metrics]
         advanced = True
         for metric in metrics:
             if metric != METRIC_PIN and not advanced:
@@ -438,9 +450,7 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("SUMMARY-SHAPE[%s]: no rows", metric)
             return
         filled = [(i, v) for i, v in enumerate(best) if v not in ("-", "", None)]
-        mapped = [
-            (i, v, col_map[i].equipment_id) for i, v in filled if i in col_map
-        ]
+        mapped = [(i, v, col_map[i].equipment_id) for i, v in filled if i in col_map]
         unmapped = [(i, v) for i, v in filled if i not in col_map]
         _LOGGER.debug(
             "SUMMARY-SHAPE[%s]: richest t=%s len(d)=%d non_dash=%d | "
@@ -534,7 +544,7 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
             meta = col_map[idx]
             try:
                 val = round(float(raw), 2)
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 val = None
             self._panel_vals.setdefault(meta.equipment_id, {})[metric] = val
 
@@ -550,14 +560,14 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
             st = self._panel_energy.setdefault(str(obj_id), _EnergyState())
             try:
                 st.apply(float(wh))
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
         stats = agg.get("dailyStats") or {}
         total = stats.get("total_agg_energy")
         if total is not None:
             try:
                 self._sys_energy.apply(float(total))
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 pass
 
     def _build_result(self) -> dict[str, Any]:
@@ -569,11 +579,7 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
             pin = vals.get(METRIC_PIN)
             if isinstance(pin, (int, float)):
                 sys_power += pin
-            est = (
-                self._panel_energy.get(meta.object_id)
-                if meta.object_id
-                else None
-            )
+            est = self._panel_energy.get(meta.object_id) if meta.object_id else None
             if est is not None:
                 vals["energy_kwh_lifetime"] = est.lifetime_kwh
                 vals["energy_kwh_today"] = est.today_kwh
@@ -586,6 +592,7 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
                 "today_energy_kwh": self._sys_energy.today_kwh,
             },
             "meta": {
+                "date": self._meta.current_date,
                 "has_premium": self._meta.has_premium,
                 "features": sorted(self._meta.features),
                 "capabilities": self._meta.capabilities,
@@ -595,19 +602,43 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
         }
 
     # ------------------------------------------------------------------ #
-    # restore seeding (called by RestoreSensor entities on startup so the
-    # monotonic lifetime counters survive a HA restart)
+    # RestoreSensor entities call these after the first API refresh.
     # ------------------------------------------------------------------ #
-    def seed_system_energy(self, lifetime_kwh: float) -> None:
-        if lifetime_kwh and self._sys_energy.cumulative_wh == 0.0:
-            self._sys_energy.cumulative_wh = float(lifetime_kwh) * 1000.0
+    def restore_system_energy(
+        self,
+        lifetime_kwh: float,
+        previous_today_kwh: float | None,
+        previous_day: str | None,
+    ) -> None:
+        """Restore the system counter after its initial daily value was fetched."""
+        self._sys_energy.restore_lifetime(
+            lifetime_kwh,
+            previous_today_kwh,
+            previous_day,
+            self._meta.current_date,
+        )
+        if self.data is not None:
+            self.data = self._build_result()
 
-    def seed_panel_energy(self, object_id: str, lifetime_kwh: float) -> None:
-        if not object_id or not lifetime_kwh:
+    def restore_panel_energy(
+        self,
+        object_id: str,
+        lifetime_kwh: float,
+        previous_today_kwh: float | None,
+        previous_day: str | None,
+    ) -> None:
+        """Restore a panel counter after its initial daily value was fetched."""
+        if not object_id:
             return
         st = self._panel_energy.setdefault(object_id, _EnergyState())
-        if st.cumulative_wh == 0.0:
-            st.cumulative_wh = float(lifetime_kwh) * 1000.0
+        st.restore_lifetime(
+            lifetime_kwh,
+            previous_today_kwh,
+            previous_day,
+            self._meta.current_date,
+        )
+        if self.data is not None:
+            self.data = self._build_result()
 
     # ------------------------------------------------------------------ #
     # outage repair issue

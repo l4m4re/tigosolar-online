@@ -37,14 +37,14 @@ def period_chunks(
     start: date, end: date, aggregation: str
 ) -> Iterator[tuple[str, date, date]]:
     """Yield date-bounded request chunks supported by the observed API."""
-    if aggregation in ("min", "hour"):
+    if aggregation == "min":
         current = start
         while current <= end:
             yield current.isoformat(), current, current
             current += timedelta(days=1)
         return
 
-    if aggregation == "day":
+    if aggregation in ("hour", "day"):
         current = start.replace(day=1)
         while current <= end:
             next_month = date(
@@ -142,6 +142,31 @@ def _node_directory_name(node_id: int | None) -> str:
     return "system" if node_id is None else str(node_id)
 
 
+def _history_targets(
+    nodes: list[dict[str, object]], *, include_system: bool, system_only: bool
+) -> list[tuple[str, int | None]]:
+    """Select optimizer and system requests for an archive run."""
+    if system_only:
+        return [("System", None)]
+    targets = [(str(node["label"]), int(node["id"])) for node in nodes]
+    if include_system:
+        targets.append(("System", None))
+    return targets
+
+
+def _should_skip_stored_chunk(
+    *,
+    query_matches: bool,
+    is_latest: bool,
+    refresh_requested: bool,
+    end_was_implicit: bool,
+) -> bool:
+    """Skip matching chunks except the newest chunk explicitly due for refresh."""
+    return query_matches and not (
+        is_latest and (refresh_requested or end_was_implicit)
+    )
+
+
 def _date_argument(value: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -180,10 +205,16 @@ def main() -> int:
         default=2.0,
         help="minimum seconds between HTTP requests (default: 2; minimum: 2)",
     )
-    parser.add_argument(
+    target_group = parser.add_mutually_exclusive_group()
+    target_group.add_argument(
         "--include-system",
         action="store_true",
         help="also save system-level generation",
+    )
+    target_group.add_argument(
+        "--system-only",
+        action="store_true",
+        help="save only system-level generation, without optimizer requests",
     )
     parser.add_argument(
         "--refresh-latest",
@@ -216,13 +247,13 @@ def main() -> int:
 
         inventory = client.inventory()
         nodes = panel_nodes(inventory)
-        if not nodes:
+        if not nodes and not args.system_only:
             parser.exit(1, "error: no optimizer nodes were found in system inventory\n")
-        targets: list[tuple[str, int | None]] = [
-            (str(node["label"]), int(node["id"])) for node in nodes
-        ]
-        if args.include_system:
-            targets.append(("System", None))
+        targets = _history_targets(
+            nodes,
+            include_system=args.include_system,
+            system_only=args.system_only,
+        )
 
         chunks = list(period_chunks(start, end, args.aggregation))
         total_chunks = len(targets) * len(chunks)
@@ -254,8 +285,12 @@ def main() -> int:
                 }
                 matches_query = stored_query_matches(output_path, query)
                 is_latest = index == len(chunks) - 1
-                refresh_latest = args.refresh_latest or (args.end is None and is_latest)
-                if matches_query and not refresh_latest:
+                if _should_skip_stored_chunk(
+                    query_matches=matches_query,
+                    is_latest=is_latest,
+                    refresh_requested=args.refresh_latest,
+                    end_was_implicit=args.end is None,
+                ):
                     skipped_count += 1
                     processed_count += 1
                     continue
