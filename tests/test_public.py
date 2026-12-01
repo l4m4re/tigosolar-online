@@ -278,6 +278,39 @@ async def test_public_client_fetches_all_panels_in_one_aggregate_request() -> No
 
 
 @pytest.mark.asyncio
+async def test_public_share_system_power_includes_reclaimed_power(
+    hass: HomeAssistant,
+) -> None:
+    """Aggregate public-share power must include both exposed panel series."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="tigo-87406")
+    entry.add_to_hass(hass)
+    coordinator = TigoDataUpdateCoordinator(
+        hass, entry, Mock(), 87406
+    )
+    coordinator.topology = Topology(
+        inverters=[],
+        panels=[
+            PanelMeta(
+                index=0,
+                equipment_id="A1",
+                serial="101",
+                model="TS4-A-O",
+                object_id="101",
+                label="A1",
+                inverter_label="Inverter 1",
+                mppt_label="MPPT 1",
+                string_label="String A",
+                inverter_id=1,
+                string_id=2,
+            )
+        ],
+    )
+    coordinator._panel_vals["A1"] = {"pin": 48.38, "reclaimedPower": 1.62}
+
+    assert coordinator._build_result()["system"]["power_w"] == 50.0
+
+
+@pytest.mark.asyncio
 async def test_public_config_flow_stores_only_share_url() -> None:
     flow = TigoConfigFlow()
     flow.hass = Mock()

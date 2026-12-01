@@ -576,9 +576,10 @@ class TigoDataUpdateCoordinator(DataUpdateCoordinator):
         sys_power = 0.0
         for meta in self.topology.panels:
             vals = dict(self._panel_vals.get(meta.equipment_id, {}))
-            pin = vals.get(METRIC_PIN)
-            if isinstance(pin, (int, float)):
-                sys_power += pin
+            for metric in (METRIC_PIN, METRIC_RECLAIMED):
+                value = vals.get(metric)
+                if isinstance(value, (int, float)):
+                    sys_power += value
             est = self._panel_energy.get(meta.object_id) if meta.object_id else None
             if est is not None:
                 vals["energy_kwh_lifetime"] = est.lifetime_kwh

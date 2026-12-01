@@ -158,10 +158,9 @@ do not include it in screenshots or diagnostics.
 
 ### System Summary Sensors
 
-- `sensor.tigo_daily_energy` *(kWh)*
-- `sensor.tigo_ytd_energy` *(kWh)*
-- `sensor.tigo_lifetime_energy` *(kWh)*
-- `sensor.tigo_current_power` *(W)*
+- `sensor.tigo_<system_id>_production_today` *(kWh)*
+- `sensor.tigo_<system_id>_production` *(kWh)*
+- `sensor.tigo_<system_id>_current_power` *(W)*
 
 All energy sensors are classified with the appropriate `device_class` and `state_class` for dashboard compatibility.
 
