@@ -183,7 +183,7 @@ do not include it in screenshots or diagnostics.
 - `sensor.panel_<name>_voltage_in`
 - `sensor.panel_<name>_current_in`
 - `sensor.panel_<name>_rssi`
-- `sensor.panel_<name>_reclaimed_power` (available when enabled)
+- `sensor.panel_<name>_reclaimed` (available when enabled)
 
 ### System Summary Sensors
 
